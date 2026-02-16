@@ -1,0 +1,155 @@
+# ios-pipeline.yml
+# CI/CD Pipeline - iOS UI Tests
+#
+# Designed for GitHub Actions. Adaptable to Jenkins, GitLab CI, Bitrise.
+#
+# Strategy:
+#   - PR: Run smoke tests on a single simulator
+#   - Merge to main: Run full regression on device farm
+#   - Nightly: Run full suite with multiple device/OS combinations
+
+name: iOS UI Tests
+
+on:
+  pull_request:
+    paths: ['ios/**']
+  push:
+    branches: [main]
+  schedule:
+    # Nightly at 2 AM UTC
+    - cron: '0 2 * * *'
+
+env:
+  XCODE_VERSION: '15.2'
+  SCHEME: 'AutomationTests'
+  PROJECT_PATH: 'ios'
+
+jobs:
+  # ──────────────────────────────────────────────
+  # PR: Smoke tests only (fast feedback)
+  # ──────────────────────────────────────────────
+  smoke-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_${{ env.XCODE_VERSION }}.app
+
+      - name: Build for testing
+        working-directory: ${{ env.PROJECT_PATH }}
+        run: |
+          xcodebuild build-for-testing \
+            -scheme "$SCHEME" \
+            -destination 'platform=iOS Simulator,name=iPhone 15,OS=17.2' \
+            -derivedDataPath build/
+
+      - name: Run smoke tests
+        working-directory: ${{ env.PROJECT_PATH }}
+        env:
+          TEST_TAGS: "smoke"
+        run: |
+          xcodebuild test-without-building \
+            -scheme "$SCHEME" \
+            -destination 'platform=iOS Simulator,name=iPhone 15,OS=17.2' \
+            -derivedDataPath build/ \
+            -resultBundlePath results/smoke.xcresult
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-smoke-results
+          path: ios/results/
+
+  # ──────────────────────────────────────────────
+  # Main: Full regression (parallel shards)
+  # ──────────────────────────────────────────────
+  regression-tests:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule'
+    runs-on: macos-14
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        include:
+          - shard: 1
+            test_tags: "login"
+          - shard: 2
+            test_tags: "onboarding"
+          - shard: 3
+            test_tags: "settings"
+          - shard: 4
+            test_tags: "payments"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_${{ env.XCODE_VERSION }}.app
+
+      - name: Build for testing
+        working-directory: ${{ env.PROJECT_PATH }}
+        run: |
+          xcodebuild build-for-testing \
+            -scheme "$SCHEME" \
+            -destination 'platform=iOS Simulator,name=iPhone 15,OS=17.2' \
+            -derivedDataPath build/
+
+      - name: Run shard ${{ matrix.shard }}
+        working-directory: ${{ env.PROJECT_PATH }}
+        env:
+          TEST_TAGS: ${{ matrix.test_tags }}
+          TEST_ENVIRONMENT: "staging"
+        run: |
+          xcodebuild test-without-building \
+            -scheme "$SCHEME" \
+            -destination 'platform=iOS Simulator,name=iPhone 15,OS=17.2' \
+            -derivedDataPath build/ \
+            -resultBundlePath results/shard-${{ matrix.shard }}.xcresult
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-regression-shard-${{ matrix.shard }}
+          path: ios/results/
+
+  # ──────────────────────────────────────────────
+  # Nightly: Multi-device matrix
+  # ──────────────────────────────────────────────
+  device-matrix:
+    if: github.event_name == 'schedule'
+    runs-on: macos-14
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        device:
+          - 'iPhone 15'
+          - 'iPhone 15 Pro Max'
+          - 'iPad Pro (12.9-inch) (6th generation)'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_${{ env.XCODE_VERSION }}.app
+
+      - name: Build and test on ${{ matrix.device }}
+        working-directory: ${{ env.PROJECT_PATH }}
+        env:
+          TEST_ENVIRONMENT: "staging"
+        run: |
+          xcodebuild test \
+            -scheme "$SCHEME" \
+            -destination "platform=iOS Simulator,name=${{ matrix.device }},OS=17.2" \
+            -resultBundlePath "results/${{ matrix.device }}.xcresult"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-device-${{ matrix.device }}
+          path: ios/results/

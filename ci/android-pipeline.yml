@@ -1,0 +1,164 @@
+# android-pipeline.yml
+# CI/CD Pipeline - Android UI Tests
+#
+# Designed for GitHub Actions. Adaptable to Jenkins, GitLab CI, Bitrise.
+#
+# Strategy:
+#   - PR: Run smoke tests on emulator
+#   - Merge to main: Run full regression on Firebase Test Lab
+#   - Nightly: Run full suite with multiple device/API combinations
+
+name: Android UI Tests
+
+on:
+  pull_request:
+    paths: ['android/**']
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 2 * * *'
+
+env:
+  ANDROID_PATH: 'android'
+  JAVA_VERSION: '17'
+
+jobs:
+  # ──────────────────────────────────────────────
+  # PR: Smoke tests on emulator (fast feedback)
+  # ──────────────────────────────────────────────
+  smoke-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+
+      - name: Build test APKs
+        working-directory: ${{ env.ANDROID_PATH }}
+        run: ./gradlew :tests:assembleAndroidTest :feature:assembleDebug
+
+      - name: Run smoke tests on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            cd ${{ env.ANDROID_PATH }}
+            ./gradlew :tests:connectedAndroidTest \
+              -Pandroid.testInstrumentationRunnerArguments.TEST_TAGS=smoke \
+              -Pandroid.testInstrumentationRunnerArguments.TEST_ENVIRONMENT=staging
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-results
+          path: android/tests/build/reports/
+
+  # ──────────────────────────────────────────────
+  # Main: Full regression on Firebase Test Lab
+  # ──────────────────────────────────────────────
+  regression-firebase:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+
+      - name: Build test APKs
+        working-directory: ${{ env.ANDROID_PATH }}
+        run: ./gradlew :tests:assembleAndroidTest :feature:assembleDebug
+
+      - name: Authenticate with GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Run on Firebase Test Lab (shard ${{ matrix.shard }})
+        run: |
+          gcloud firebase test android run \
+            --type instrumentation \
+            --app android/feature/build/outputs/apk/debug/feature-debug.apk \
+            --test android/tests/build/outputs/apk/androidTest/debug/tests-debug-androidTest.apk \
+            --device model=Pixel7,version=34,locale=en,orientation=portrait \
+            --num-uniform-shards=4 \
+            --shard-index=${{ matrix.shard }} \
+            --timeout 30m \
+            --results-dir "results/shard-${{ matrix.shard }}" \
+            --environment-variables TEST_ENVIRONMENT=staging
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-regression-shard-${{ matrix.shard }}
+          path: results/
+
+  # ──────────────────────────────────────────────
+  # Nightly: Multi-device matrix on Firebase
+  # ──────────────────────────────────────────────
+  device-matrix:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: Pixel7
+            version: 34
+          - model: Pixel6
+            version: 33
+          - model: SamsungGalaxyS23
+            version: 34
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+
+      - name: Build test APKs
+        working-directory: ${{ env.ANDROID_PATH }}
+        run: ./gradlew :tests:assembleAndroidTest :feature:assembleDebug
+
+      - name: Authenticate with GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Run on ${{ matrix.model }} (API ${{ matrix.version }})
+        run: |
+          gcloud firebase test android run \
+            --type instrumentation \
+            --app android/feature/build/outputs/apk/debug/feature-debug.apk \
+            --test android/tests/build/outputs/apk/androidTest/debug/tests-debug-androidTest.apk \
+            --device model=${{ matrix.model }},version=${{ matrix.version }},locale=en,orientation=portrait \
+            --timeout 45m \
+            --environment-variables TEST_ENVIRONMENT=staging
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-device-${{ matrix.model }}-${{ matrix.version }}
+          path: results/

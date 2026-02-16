@@ -1,0 +1,208 @@
+# Cross-Platform API Parity Contract
+# Version: 1.0.0
+#
+# This document is the single source of truth for API parity between
+# iOS (Swift/XCUITest) and Android (Kotlin/UIAutomator) implementations.
+#
+# RULES:
+#   1. Any new Robot, method, or assertion MUST be added here FIRST.
+#   2. Both platforms MUST implement the contract before release.
+#   3. Deviations MUST be documented with a justification.
+#   4. This file is version-controlled alongside the framework code.
+#
+# ENFORCEMENT:
+#   - PR reviews MUST check this contract for parity.
+#   - CI can parse this YAML and compare against actual API surfaces.
+
+version: "1.0.0"
+last_updated: "2026-02-16"
+
+# ============================================================
+# ROBOTS - Public API that tests interact with
+# ============================================================
+
+robots:
+
+  LoginRobot:
+    module: feature/login
+    methods:
+      - name: enterUsername
+        params: [{ name: username, type: String }]
+        returns: LoginRobot
+        description: "Enters the username into the username field"
+
+      - name: enterPassword
+        params: [{ name: password, type: String }]
+        returns: LoginRobot
+        description: "Enters the password into the password field"
+
+      - name: tapLogin
+        params: []
+        returns: HomeRobot
+        description: "Taps login expecting success, navigates to Home"
+
+      - name: tapLoginExpectingFailure
+        params: []
+        returns: LoginRobot
+        description: "Taps login expecting failure, stays on Login"
+
+      - name: toggleRememberMe
+        params: []
+        returns: LoginRobot
+        description: "Toggles the Remember Me checkbox"
+
+      - name: assertErrorVisible
+        params: []
+        returns: LoginRobot
+        description: "Asserts error message is visible"
+
+      - name: assertErrorMessage
+        params: [{ name: expected, type: String }]
+        returns: LoginRobot
+        description: "Asserts error message contains expected text"
+
+      - name: assertLoginButtonDisabled
+        params: []
+        returns: LoginRobot
+        description: "Asserts login button is disabled"
+
+      - name: assertLoginButtonEnabled
+        params: []
+        returns: LoginRobot
+        description: "Asserts login button is enabled"
+
+  HomeRobot:
+    module: feature/home
+    methods:
+      - name: assertLoginSuccessful
+        params: []
+        returns: HomeRobot
+        description: "Asserts welcome label is visible after login"
+
+      - name: assertWelcomeMessage
+        params: [{ name: expectedName, type: String }]
+        returns: HomeRobot
+        description: "Asserts welcome message contains username"
+
+      - name: tapLogout
+        params: []
+        returns: LoginRobot
+        description: "Taps logout, navigates to Login"
+
+      - name: tapProfile
+        params: []
+        returns: HomeRobot
+        description: "Taps the profile button"
+
+      - name: tapSettings
+        params: []
+        returns: HomeRobot
+        description: "Taps the settings button"
+
+  OnboardingRobot:
+    module: feature/onboarding
+    methods:
+      - name: skipOnboarding
+        params: []
+        returns: LoginRobot
+        description: "Skips onboarding, navigates to Login"
+
+      - name: tapNext
+        params: []
+        returns: OnboardingRobot
+        description: "Advances to next onboarding page"
+
+      - name: assertTitle
+        params: [{ name: expected, type: String }]
+        returns: OnboardingRobot
+        description: "Asserts onboarding title contains text"
+
+      - name: assertSkipButtonVisible
+        params: []
+        returns: OnboardingRobot
+        description: "Asserts skip button is visible"
+
+# ============================================================
+# CORE ABSTRACTIONS - Must be identical across platforms
+# ============================================================
+
+core:
+  BaseRobot:
+    generic_param: "T (Self type)"
+    methods:
+      - assertCondition(condition, message) -> T
+      - assertEqual(actual, expected, message) -> T
+      - assertContains(haystack, needle, message) -> T
+      - beginSoftAssertions() -> T
+      - endSoftAssertions() -> T
+
+  BaseScreen:
+    methods:
+      - element(selector) -> ElementProtocol
+      - scrollToElement(selector, containerSelector, direction, maxSwipes) -> ElementProtocol
+      - verifyLoaded() -> void
+
+  ElementProtocol:
+    methods:
+      - tap() -> Self
+      - doubleTap() -> Self
+      - longPress(duration) -> Self
+      - typeText(text) -> Self
+      - clearText() -> Self
+      - getText() -> String
+      - isVisible() -> Boolean
+      - isEnabled() -> Boolean
+      - exists() -> Boolean
+      - waitForVisible(timeout?) -> Self
+      - waitForNotVisible(timeout?) -> Self
+      - waitForExistence(timeout?) -> Self
+      - swipe(direction) -> Self
+
+  SelectorStrategy:
+    variants:
+      - accessibilityId(id)  # iOS: accessibilityIdentifier, Android: content-description
+      - testId(id)           # iOS: label/identifier, Android: resourceId
+      - predicate(expr)      # iOS: NSPredicate, Android: UiSelector expression
+
+# ============================================================
+# KNOWN PLATFORM DEVIATIONS
+# ============================================================
+
+deviations:
+  - id: DEV-001
+    feature: "Pinch gesture"
+    ios: "Supported via XCUIElement.pinch()"
+    android: "NOT supported by UIAutomator. Logged as warning. Use Espresso for multi-touch."
+    severity: low
+    workaround: "Use coordinate-based swipe pairs for basic zoom testing."
+
+  - id: DEV-002
+    feature: "Rotation gesture"
+    ios: "Supported via XCUIElement.rotate()"
+    android: "NOT supported by UIAutomator. Logged as warning."
+    severity: low
+    workaround: "Test rotation via device orientation changes instead."
+
+  - id: DEV-003
+    feature: "Double tap"
+    ios: "Native XCUIElement.doubleTap()"
+    android: "Simulated via two rapid clicks (50ms gap)"
+    severity: low
+    workaround: "Behavior is functionally equivalent for most use cases."
+
+# ============================================================
+# HELPER UTILITIES - Must exist on both platforms
+# ============================================================
+
+utilities:
+  - name: UserBuilder
+    module: testsupport
+    methods: [validUser, invalidUser, lockedUser, withUsername, withPassword, withDisplayName, build]
+
+  - name: TestTags / TestTagFilter
+    module: testsupport
+    methods: [shouldRun, shouldRunAll, shouldRunAny]
+
+  - name: EnvironmentConfig
+    module: testsupport
+    properties: [environment, baseURL, apiTimeout, mockServerEnabled]
